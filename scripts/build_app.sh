@@ -11,9 +11,12 @@ APP_DIR="$ROOT/.build/Better Mac Dictation.app"
 CONTENTS="$APP_DIR/Contents"
 MACOS="$CONTENTS/MacOS"
 
+RESOURCES="$CONTENTS/Resources"
+
 rm -rf "$APP_DIR"
-mkdir -p "$MACOS"
+mkdir -p "$MACOS" "$RESOURCES"
 cp "$ROOT/Info.plist" "$CONTENTS/Info.plist"
 cp "$ROOT/.build/$CONFIG/BetterMacDictation" "$MACOS/BetterMacDictation"
+cp "$ROOT/Resources/AppIcon.icns" "$RESOURCES/AppIcon.icns"
 
 echo "$APP_DIR"

@@ -9,6 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let paster = ClipboardPaster()
     private let caretLocator = CaretLocator()
     private let bubble = DictationBubbleController()
+    private let onboarding = OnboardingWindowController()
 
     private var audioStreamer: AudioStreamer?
     private var realtimeClient: RealtimeTranscriptionClient?
@@ -16,6 +17,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var targetApp: NSRunningApplication?
     private var transcript = ""
     private var isDictating = false
+    private var isReviewing = false
+    private var continuationPrefix: String?
+    private let maxTranscriptionHistory = 10
+    private var transcriptionHistory: [String] = []
+    private var recentTranscriptionsMenu: NSMenu?
     private var activeErrorMessage: String?
     private var lastErrorMessage: String?
     private var lastErrorMenuItem: NSMenuItem?
@@ -44,10 +50,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await self?.stopDictation()
             }
         }
-        Task { @MainActor in
-            await requestRequiredPermissions()
-            fnMonitor.start()
+        onboarding.onComplete = { [weak self] in
+            self?.fnMonitor.start()
         }
+        onboarding.presentIfNeeded()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -65,7 +71,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem(title: "Better Mac Dictation", action: nil, keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Set OpenAI API Key...", action: #selector(setAPIKey), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "Request Permissions", action: #selector(requestPermissionsFromMenu), keyEquivalent: ""))
+        let historyItem = NSMenuItem(title: "Recent Transcriptions", action: nil, keyEquivalent: "")
+        let historyMenu = NSMenu()
+        historyItem.submenu = historyMenu
+        recentTranscriptionsMenu = historyMenu
+        menu.addItem(historyItem)
+        menu.addItem(NSMenuItem(title: "Setup Permissions...", action: #selector(openOnboarding), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Check Permissions", action: #selector(checkPermissions), keyEquivalent: ""))
         lastErrorMenuItem = NSMenuItem(title: "Last Error: None", action: nil, keyEquivalent: "")
         lastErrorMenuItem?.isEnabled = false
@@ -81,7 +92,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(quit), keyEquivalent: "q"))
         statusItem.menu = menu
+        rebuildHistoryMenu()
         updateStatus("Ready")
+    }
+
+    private func combinedDraft(forNew newText: String) -> String {
+        guard let prefix = continuationPrefix, !prefix.isEmpty else { return newText }
+        if newText.isEmpty { return prefix }
+        return prefix + " " + newText
     }
 
     @MainActor
@@ -93,14 +111,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        let continuing = isReviewing
+        if continuing {
+            let existing = bubble.currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+            continuationPrefix = existing.isEmpty ? nil : existing
+            isReviewing = false
+        } else {
+            continuationPrefix = nil
+        }
+
         isDictating = true
         activeErrorMessage = nil
         transcript = ""
         cleaner = TranscriptCleaner(apiKey: apiKey)
-        let capture = caretLocator.capture()
-        appendLog("POSITION source=\(capture.source) app=\(capture.targetApp?.localizedName ?? "unknown")")
-        targetApp = capture.targetApp
-        bubble.show(at: capture.caretRect)
+
+        if continuing {
+            bubble.resumeListening(withExisting: continuationPrefix ?? "")
+        } else {
+            let capture = caretLocator.capture()
+            appendLog("POSITION source=\(capture.source) app=\(capture.targetApp?.localizedName ?? "unknown")")
+            targetApp = capture.targetApp
+            bubble.show(at: capture.caretRect)
+        }
         updateStatus("Listening")
 
         let client = RealtimeTranscriptionClient(apiKey: apiKey)
@@ -109,17 +141,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 guard let self else { return }
                 self.transcript += delta
                 let draft = self.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !draft.isEmpty {
-                    self.bubble.updateStreaming(draft)
+                let combined = self.combinedDraft(forNew: draft)
+                if !combined.isEmpty {
+                    self.bubble.updateStreaming(combined)
                 }
             }
         }
         client.onCompleted = { [weak self] finalText in
             Task { @MainActor in
                 guard let self else { return }
-                if !finalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let trimmed = finalText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
                     self.transcript = finalText
-                    self.bubble.updateStreaming(finalText.trimmingCharacters(in: .whitespacesAndNewlines))
+                    self.bubble.updateStreaming(self.combinedDraft(forNew: trimmed))
                 }
             }
         }
@@ -139,6 +173,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             audioStreamer = streamer
         } catch {
             isDictating = false
+            continuationPrefix = nil
+            isReviewing = false
             realtimeClient = nil
             audioStreamer = nil
             cleaner = nil
@@ -164,21 +200,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         try? await Task.sleep(nanoseconds: 900_000_000)
-        let finalText = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newText = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         realtimeClient?.close()
         realtimeClient = nil
 
+        let prefix = continuationPrefix
+        continuationPrefix = nil
+
         if hadError {
             bubble.dismiss()
+            isReviewing = false
             updateStatus("Error")
-        } else if !finalText.isEmpty {
+        } else if !newText.isEmpty {
             bubble.setCleaning()
             updateStatus("Cleaning")
-            let cleaned = await (cleaner?.clean(finalText) ?? finalText)
-            bubble.enterEditMode(with: cleaned)
+            let cleanedNew = await (cleaner?.clean(newText) ?? newText)
+            let combined: String
+            if let prefix, !prefix.isEmpty {
+                combined = prefix + " " + cleanedNew
+            } else {
+                combined = cleanedNew
+            }
+            bubble.enterEditMode(with: combined)
+            isReviewing = true
+            updateStatus("Review")
+        } else if let prefix, !prefix.isEmpty {
+            bubble.enterEditMode(with: prefix)
+            isReviewing = true
             updateStatus("Review")
         } else {
             bubble.dismiss()
+            isReviewing = false
             updateStatus("Ready")
         }
     }
@@ -195,6 +247,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         cleaner = nil
         targetApp = nil
         isDictating = false
+        isReviewing = false
+        continuationPrefix = nil
         bubble.dismiss()
         updateStatus("Error: \(message)")
     }
@@ -223,9 +277,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        recordTranscription(finalText)
+
         let textToInsert = finalText + " "
         bubble.dismiss()
         cleaner = nil
+        isReviewing = false
+        continuationPrefix = nil
 
         if let targetApp {
             targetApp.activate(options: [])
@@ -244,10 +302,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func cancelBubble() {
+        recordTranscription(bubble.currentText)
         bubble.dismiss()
         cleaner = nil
         targetApp = nil
+        isReviewing = false
+        continuationPrefix = nil
         updateStatus("Ready")
+    }
+
+    private func recordTranscription(_ text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if transcriptionHistory.first == trimmed { return }
+        transcriptionHistory.insert(trimmed, at: 0)
+        if transcriptionHistory.count > maxTranscriptionHistory {
+            transcriptionHistory.removeLast(transcriptionHistory.count - maxTranscriptionHistory)
+        }
+        rebuildHistoryMenu()
+    }
+
+    private func rebuildHistoryMenu() {
+        guard let menu = recentTranscriptionsMenu else { return }
+        menu.removeAllItems()
+        guard !transcriptionHistory.isEmpty else {
+            let empty = NSMenuItem(title: "No transcriptions yet", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            menu.addItem(empty)
+            return
+        }
+        for text in transcriptionHistory {
+            let item = NSMenuItem(title: text.historyMenuTitle, action: #selector(copyHistoryItem(_:)), keyEquivalent: "")
+            item.target = self
+            item.toolTip = text
+            item.representedObject = text
+            menu.addItem(item)
+        }
+    }
+
+    @objc private func copyHistoryItem(_ sender: NSMenuItem) {
+        guard let text = sender.representedObject as? String else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
     }
 
     private func rememberError(_ message: String) {
@@ -258,51 +354,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appendLog("ERROR \(message)")
     }
 
-    @MainActor
-    private func requestRequiredPermissions() async {
-        var requestedSomething = false
-
-        if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-            requestedSomething = true
-            showAlert(
-                title: "Microphone Permission",
-                message: "Better Mac Dictation needs microphone access to record your speech. Approve the next macOS prompt."
-            )
-            _ = await requestMicrophonePermission()
-        }
-
-        if !AXIsProcessTrusted() {
-            requestedSomething = true
-            showAlert(
-                title: "Accessibility Permission",
-                message: "Better Mac Dictation needs Accessibility access to paste text into the active app. Approve the next macOS prompt."
-            )
-            let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-            AXIsProcessTrustedWithOptions(options)
-            try? await Task.sleep(nanoseconds: 800_000_000)
-        }
-
-        if !CGPreflightListenEventAccess() {
-            requestedSomething = true
-            showAlert(
-                title: "Input Monitoring Permission",
-                message: "Better Mac Dictation needs Input Monitoring to detect double-press-and-hold Fn globally. Approve the next macOS prompt."
-            )
-            CGRequestListenEventAccess()
-            try? await Task.sleep(nanoseconds: 800_000_000)
-        }
-
-        if requestedSomething {
-            updateStatus("Ready")
-        }
-    }
-
-    private func requestMicrophonePermission() async -> Bool {
-        await withCheckedContinuation { continuation in
-            AVCaptureDevice.requestAccess(for: .audio) { granted in
-                continuation.resume(returning: granted)
-            }
-        }
+    @objc private func openOnboarding() {
+        onboarding.presentIfNeeded()
     }
 
     @objc private func setAPIKey() {
@@ -321,21 +374,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc private func requestPermissionsFromMenu() {
-        Task { @MainActor in
-            await requestRequiredPermissions()
-            checkPermissions()
-        }
-    }
-
     @objc private func checkPermissions() {
-        let trusted = AXIsProcessTrusted()
-        let mic = AVCaptureDevice.authorizationStatus(for: .audio)
-        let inputMonitoring = CGPreflightListenEventAccess()
-        showAlert(
-            title: "Permissions",
-            message: "Accessibility: \(trusted ? "granted" : "missing")\nMicrophone: \(mic == .authorized ? "granted" : "missing")\nInput Monitoring: \(inputMonitoring ? "granted" : "missing")"
-        )
+        let lines = PermissionKind.allCases.map { "\($0.title): \($0.isGranted ? "granted" : "missing")" }
+        showAlert(title: "Permissions", message: lines.joined(separator: "\n"))
     }
 
     @objc private func showLastError() {
@@ -410,5 +451,16 @@ private extension String {
         }
         let end = index(startIndex, offsetBy: 69)
         return String(self[..<end]) + "..."
+    }
+
+    var historyMenuTitle: String {
+        let collapsed = components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let words = collapsed.split(separator: " ")
+        let firstWords = words.prefix(6).joined(separator: " ")
+        let suffix = words.count > 6 ? "..." : ""
+        let title = firstWords + suffix
+        return title.isEmpty ? "(empty)" : title
     }
 }

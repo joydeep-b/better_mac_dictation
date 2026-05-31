@@ -5,6 +5,10 @@ final class DictationBubbleController: NSObject {
     var onCommit: ((String) -> Void)?
     var onCancel: (() -> Void)?
 
+    var currentText: String {
+        textView.string
+    }
+
     private let panel = DictationBubblePanel(
         contentRect: NSRect(x: 0, y: 0, width: 420, height: 108),
         styleMask: [.borderless, .nonactivatingPanel],
@@ -15,6 +19,7 @@ final class DictationBubbleController: NSObject {
     private let scrollView = NSScrollView()
     private let textView = CommitTextView()
     private let hintLabel = NSTextField(labelWithString: "")
+    private let countdownRing = CountdownRingView()
     private var anchorRect = CGRect(x: 0, y: 0, width: 1, height: 18)
     private var isEditing = false
     private let panelWidth: CGFloat = 520
@@ -23,6 +28,9 @@ final class DictationBubbleController: NSObject {
     private let bottomInset: CGFloat = 22
     private let hintHeight: CGFloat = 16
     private let hintSpacing: CGFloat = 10
+    private let autoAcceptInterval: TimeInterval = 5.0
+    private var countdownDeadline: Date?
+    private var countdownTimer: Timer?
 
     override init() {
         super.init()
@@ -32,6 +40,7 @@ final class DictationBubbleController: NSObject {
     func show(at caretRect: CGRect) {
         anchorRect = caretRect
         isEditing = false
+        stopCountdown()
         textView.string = ""
         textView.isEditable = false
         textView.isSelectable = false
@@ -63,11 +72,24 @@ final class DictationBubbleController: NSObject {
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(textView)
         textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+        countdownRing.isHidden = false
+        startCountdown()
     }
 
     func dismiss() {
+        stopCountdown()
         isEditing = false
         panel.orderOut(nil)
+    }
+
+    func resumeListening(withExisting text: String) {
+        isEditing = false
+        stopCountdown()
+        textView.string = text
+        textView.isEditable = false
+        textView.isSelectable = false
+        hintLabel.stringValue = "Listening..."
+        resizeAndPosition()
     }
 
     private func configurePanel() {
@@ -112,14 +134,25 @@ final class DictationBubbleController: NSObject {
         textView.onCancel = { [weak self] in
             self?.onCancel?()
         }
+        textView.onInteraction = { [weak self] in
+            self?.stopCountdown()
+        }
 
         hintLabel.translatesAutoresizingMaskIntoConstraints = false
         hintLabel.font = .systemFont(ofSize: 11)
         hintLabel.textColor = .secondaryLabelColor
         hintLabel.alignment = .center
 
+        countdownRing.translatesAutoresizingMaskIntoConstraints = false
+        countdownRing.isHidden = true
+
+        bubbleView.onInteraction = { [weak self] in
+            self?.stopCountdown()
+        }
+
         bubbleView.addSubview(scrollView)
         bubbleView.addSubview(hintLabel)
+        bubbleView.addSubview(countdownRing)
 
         NSLayoutConstraint.activate([
             scrollView.topAnchor.constraint(equalTo: bubbleView.topAnchor, constant: topInset),
@@ -128,10 +161,46 @@ final class DictationBubbleController: NSObject {
             scrollView.bottomAnchor.constraint(equalTo: hintLabel.topAnchor, constant: -hintSpacing),
 
             hintLabel.leadingAnchor.constraint(equalTo: bubbleView.leadingAnchor, constant: horizontalInset),
-            hintLabel.trailingAnchor.constraint(equalTo: bubbleView.trailingAnchor, constant: -horizontalInset),
+            hintLabel.trailingAnchor.constraint(equalTo: countdownRing.leadingAnchor, constant: -8),
             hintLabel.bottomAnchor.constraint(equalTo: bubbleView.bottomAnchor, constant: -bottomInset),
-            hintLabel.heightAnchor.constraint(equalToConstant: hintHeight)
+            hintLabel.heightAnchor.constraint(equalToConstant: hintHeight),
+
+            countdownRing.trailingAnchor.constraint(equalTo: bubbleView.trailingAnchor, constant: -horizontalInset),
+            countdownRing.centerYAnchor.constraint(equalTo: hintLabel.centerYAnchor),
+            countdownRing.widthAnchor.constraint(equalToConstant: 16),
+            countdownRing.heightAnchor.constraint(equalToConstant: 16)
         ])
+    }
+
+    private func startCountdown() {
+        countdownTimer?.invalidate()
+        countdownDeadline = Date().addingTimeInterval(autoAcceptInterval)
+        countdownRing.progress = 1.0
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.tickCountdown()
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        countdownTimer = timer
+    }
+
+    private func tickCountdown() {
+        guard let deadline = countdownDeadline else { return }
+        let remaining = deadline.timeIntervalSinceNow
+        if remaining <= 0 {
+            stopCountdown()
+            onCommit?(textView.string)
+        } else {
+            countdownRing.progress = CGFloat(remaining / autoAcceptInterval)
+        }
+    }
+
+    private func stopCountdown() {
+        countdownTimer?.invalidate()
+        countdownTimer = nil
+        countdownDeadline = nil
+        countdownRing.isHidden = true
     }
 
     private func resizeAndPosition() {
@@ -196,8 +265,10 @@ private final class DictationBubblePanel: NSPanel {
 private final class CommitTextView: NSTextView {
     var onCommit: (() -> Void)?
     var onCancel: (() -> Void)?
+    var onInteraction: (() -> Void)?
 
     override func keyDown(with event: NSEvent) {
+        onInteraction?()
         switch event.keyCode {
         case 36, 76:
             if event.modifierFlags.intersection(.deviceIndependentFlagsMask).contains(.shift) {
@@ -211,6 +282,16 @@ private final class CommitTextView: NSTextView {
             super.keyDown(with: event)
         }
     }
+
+    override func mouseDown(with event: NSEvent) {
+        onInteraction?()
+        super.mouseDown(with: event)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        onInteraction?()
+        super.scrollWheel(with: event)
+    }
 }
 
 private final class SpeechBubbleView: NSView {
@@ -220,7 +301,19 @@ private final class SpeechBubbleView: NSView {
         }
     }
 
+    var onInteraction: (() -> Void)?
+
     override var isFlipped: Bool { false }
+
+    override func mouseDown(with event: NSEvent) {
+        onInteraction?()
+        super.mouseDown(with: event)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        onInteraction?()
+        super.scrollWheel(with: event)
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         let tailHeight: CGFloat = 10
@@ -244,5 +337,37 @@ private final class SpeechBubbleView: NSView {
         tailPath.close()
         tailPath.fill()
         tailPath.stroke()
+    }
+}
+
+private final class CountdownRingView: NSView {
+    var progress: CGFloat = 1.0 {
+        didSet {
+            needsDisplay = true
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let lineWidth: CGFloat = 2.0
+        let inset = lineWidth / 2 + 0.5
+        let rect = bounds.insetBy(dx: inset, dy: inset)
+        let center = CGPoint(x: rect.midX, y: rect.midY)
+        let radius = min(rect.width, rect.height) / 2
+
+        let track = NSBezierPath()
+        track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
+        track.lineWidth = lineWidth
+        NSColor.separatorColor.withAlphaComponent(0.6).setStroke()
+        track.stroke()
+
+        let clamped = max(0, min(1, progress))
+        guard clamped > 0 else { return }
+        let startAngle: CGFloat = 90
+        let endAngle = startAngle - 360 * clamped
+        let arc = NSBezierPath()
+        arc.appendArc(withCenter: center, radius: radius, startAngle: startAngle, endAngle: endAngle, clockwise: true)
+        arc.lineWidth = lineWidth
+        NSColor.controlAccentColor.setStroke()
+        arc.stroke()
     }
 }
