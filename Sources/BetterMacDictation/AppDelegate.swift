@@ -29,6 +29,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var copyLastErrorMenuItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        APIKeyStore.migrateLegacyKeyIfNeeded()
         configureStatusItem()
         bubble.onCommit = { [weak self] text in
             Task { @MainActor in
@@ -361,16 +362,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func setAPIKey() {
         let alert = NSAlert()
         alert.messageText = "OpenAI API Key"
-        alert.informativeText = "This prototype stores the key in UserDefaults. Keychain storage should replace this before regular use."
+        alert.informativeText = "Your key is stored in your login Keychain. You can also set OPENAI_API_KEY in the environment."
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
 
         let input = NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 360, height: 24))
-        input.stringValue = UserDefaults.standard.string(forKey: "OpenAIAPIKey") ?? ""
+        input.stringValue = APIKeyStore.read() ?? ""
         alert.accessoryView = input
 
         if alert.runModal() == .alertFirstButtonReturn {
-            UserDefaults.standard.set(input.stringValue, forKey: "OpenAIAPIKey")
+            let key = input.stringValue
+            if key.isEmpty {
+                APIKeyStore.delete()
+            } else {
+                APIKeyStore.save(key)
+            }
         }
     }
 
@@ -405,7 +411,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let key = ProcessInfo.processInfo.environment["OPENAI_API_KEY"], !key.isEmpty {
             return key
         }
-        return UserDefaults.standard.string(forKey: "OpenAIAPIKey")
+        return APIKeyStore.read()
     }
 
     private func showAlert(title: String, message: String) {

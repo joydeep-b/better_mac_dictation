@@ -1,31 +1,52 @@
 # Better Mac Dictation
 
-A macOS menu bar dictation prototype with live transcription, a caret-anchored review bubble, and one-shot insertion into the focused app.
+Menu bar dictation for macOS: speak, review in a floating bubble, insert once.
 
-Trigger: double-press Fn, then keep holding the second press to dictate. While you speak, the transcript appears in a floating speech bubble near the text cursor when macOS Accessibility can locate it. If the caret cannot be located reliably, the bubble falls back near the mouse pointer instead of the middle of the screen.
+## What it does
 
-Releasing Fn commits the audio, waits briefly for the final transcript, runs a low-latency cleanup pass, and makes the bubble editable. Press Enter to insert the reviewed text into the focused app once, Shift+Enter to add a newline, or Esc to cancel.
+- Streams live transcription into a speech bubble near your text cursor (or mouse pointer as fallback).
+- Cleans up the final transcript (disfluencies, spoken punctuation, likely ASR errors) and lets you edit before inserting.
+- Auto-accepts after 5 seconds if you don't interact; Enter inserts, Esc cancels.
+- Double-press Fn again during review to continue dictating and append more text.
 
-The primary transcription path uses OpenAI Realtime transcription with `gpt-realtime-whisper`, 24 kHz mono PCM audio, `input_audio_buffer.append`, and manual `input_audio_buffer.commit`. Final transcript cleanup uses `gpt-5.4-mini` with minimal reasoning to remove speech disfluencies, fix likely speech-to-text mistakes, and convert spoken punctuation or emoticons such as "semicolon" and "frowny face" into typed characters.
-
-## Build
+## Quick start
 
 ```sh
 ./scripts/build_app.sh
+open ".build/Better Mac Dictation.app"
 ```
 
-The app bundle is created at:
-
-```text
-.build/Better Mac Dictation.app
-```
+1. Complete the guided onboarding for permissions (first launch).
+2. Set your OpenAI API key from the menu bar, or export `OPENAI_API_KEY`.
+3. Double-press **Fn**, hold the second press, and speak. Release Fn to finish.
+4. Review the bubble, then press **Enter** to insert (or wait 5s for auto-accept).
 
 ## Permissions
 
-The app needs:
+- **Microphone** — records while you hold Fn.
+- **Accessibility** — finds the text cursor and pastes the final text.
+- **Input Monitoring** — detects the global Fn double-press.
 
-- Microphone, to record audio.
-- Accessibility, to locate the focused text cursor and paste transcript text into the focused app.
-- Input Monitoring, for global Fn key detection.
+First launch walks you through these one at a time.
 
-Set your API key from the menu bar item or launch with `OPENAI_API_KEY`.
+## Privacy
+
+- Audio and the final transcript are sent to **OpenAI** for transcription and cleanup.
+- Your API key is stored in the **macOS Keychain** (or read from `OPENAI_API_KEY`).
+- Caret location is read via Accessibility only to position the bubble.
+- The last 10 transcripts are kept **in memory** for the session (Recent Transcriptions menu); they are not written to disk.
+- Nothing else is transmitted.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+<details>
+<summary>How it works (details)</summary>
+
+- **Transcription:** OpenAI Realtime API, `gpt-realtime-whisper`, 24 kHz mono PCM.
+- **Cleanup:** `gpt-5.4-mini` with minimal reasoning — removes filler words, fixes likely mishearings, converts spoken punctuation/emoticons.
+- **Bubble placement:** Accessibility caret bounds when available; mouse pointer otherwise.
+- **Insert:** single Cmd+V paste into the focused app after you commit.
+
+</details>
