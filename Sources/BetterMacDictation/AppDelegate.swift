@@ -18,6 +18,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var transcript = ""
     private var isDictating = false
     private var isReviewing = false
+    private var activeCleanupID: UUID?
+    private var activeCleanupTask: Task<String, Never>?
     private var continuationPrefix: String?
     private let maxTranscriptionHistory = 10
     private var transcriptionHistory: [String] = []
@@ -52,6 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         onboarding.onComplete = { [weak self] in
+            // Trigger Keychain authorization during startup instead of during the first dictation.
+            _ = APIKeyStore.read()
             self?.fnMonitor.start()
         }
         onboarding.presentIfNeeded()
@@ -106,7 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor
     private func startDictation() async {
         guard !isDictating else { return }
-        guard let apiKey = apiKey(), !apiKey.isEmpty else {
+        guard let apiKey = APIKeyStore.read(), !apiKey.isEmpty else {
             updateStatus("Missing API key")
             showAlert(title: "OpenAI API key required", message: "Set an API key from the menu bar item before dictating.")
             return
@@ -121,10 +125,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             continuationPrefix = nil
         }
 
+        cancelActiveCleanup()
         isDictating = true
         activeErrorMessage = nil
         transcript = ""
-        cleaner = TranscriptCleaner(apiKey: apiKey)
+        cleaner = TranscriptCleaner(apiKey: apiKey) { [weak self] message in
+            Task {
+                await MainActor.run {
+                    self?.appendLog(message)
+                }
+            }
+        }
 
         if continuing {
             bubble.resumeListening(withExisting: continuationPrefix ?? "")
@@ -213,16 +224,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             isReviewing = false
             updateStatus("Error")
         } else if !newText.isEmpty {
-            bubble.setCleaning()
-            updateStatus("Cleaning")
-            let cleanedNew = await (cleaner?.clean(newText) ?? newText)
-            let combined: String
+            let rawCombined: String
             if let prefix, !prefix.isEmpty {
-                combined = prefix + " " + cleanedNew
+                rawCombined = prefix + " " + newText
             } else {
-                combined = cleanedNew
+                rawCombined = newText
             }
-            bubble.enterEditMode(with: combined)
+            let cleanupID = UUID()
+            activeCleanupID = cleanupID
+            bubble.setCleaning(with: rawCombined)
+            updateStatus("Cleaning")
+            let cleanupCleaner = cleaner
+            let cleanupTask = Task {
+                await (cleanupCleaner?.clean(newText) ?? newText)
+            }
+            activeCleanupTask = cleanupTask
+            let cleanedNew = await cleanupTask.value
+            guard activeCleanupID == cleanupID else { return }
+            activeCleanupID = nil
+            activeCleanupTask = nil
+            let cleanedCombined: String
+            if let prefix, !prefix.isEmpty {
+                cleanedCombined = prefix + " " + cleanedNew
+            } else {
+                cleanedCombined = cleanedNew
+            }
+            bubble.enterEditMode(with: cleanedCombined)
             isReviewing = true
             updateStatus("Review")
         } else if let prefix, !prefix.isEmpty {
@@ -247,6 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         realtimeClient = nil
         cleaner = nil
         targetApp = nil
+        cancelActiveCleanup()
         isDictating = false
         isReviewing = false
         continuationPrefix = nil
@@ -283,6 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let textToInsert = finalText + " "
         bubble.dismiss()
         cleaner = nil
+        cancelActiveCleanup()
         isReviewing = false
         continuationPrefix = nil
 
@@ -307,9 +336,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         bubble.dismiss()
         cleaner = nil
         targetApp = nil
+        cancelActiveCleanup()
         isReviewing = false
         continuationPrefix = nil
         updateStatus("Ready")
+    }
+
+    private func cancelActiveCleanup() {
+        activeCleanupTask?.cancel()
+        activeCleanupTask = nil
+        activeCleanupID = nil
     }
 
     private func recordTranscription(_ text: String) {
@@ -362,7 +398,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func setAPIKey() {
         let alert = NSAlert()
         alert.messageText = "OpenAI API Key"
-        alert.informativeText = "Your key is stored in your login Keychain. You can also set OPENAI_API_KEY in the environment."
+        alert.informativeText = "Your key is stored in your login Keychain."
         alert.addButton(withTitle: "Save")
         alert.addButton(withTitle: "Cancel")
 
@@ -376,6 +412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 APIKeyStore.delete()
             } else {
                 APIKeyStore.save(key)
+                _ = APIKeyStore.read()
             }
         }
     }
@@ -405,13 +442,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func quit() {
         NSApplication.shared.terminate(nil)
-    }
-
-    private func apiKey() -> String? {
-        if let key = ProcessInfo.processInfo.environment["OPENAI_API_KEY"], !key.isEmpty {
-            return key
-        }
-        return APIKeyStore.read()
     }
 
     private func showAlert(title: String, message: String) {

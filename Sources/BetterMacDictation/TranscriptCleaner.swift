@@ -2,11 +2,14 @@ import Foundation
 
 final class TranscriptCleaner: @unchecked Sendable {
     private let apiKey: String
-    private let model = "gpt-5.4-mini"
+    // private let model = "gpt-5.4-mini"
+    private let model = "gpt-5.5"
     private let session: URLSession
+    private let log: @Sendable (String) -> Void
 
-    init(apiKey: String) {
+    init(apiKey: String, log: @escaping @Sendable (String) -> Void = { _ in }) {
         self.apiKey = apiKey
+        self.log = log
         let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = 8
         configuration.timeoutIntervalForResource = 12
@@ -20,6 +23,7 @@ final class TranscriptCleaner: @unchecked Sendable {
         do {
             return try await requestCleanup(for: trimmed)
         } catch {
+            log("CLEANUP failed model=\(model) error=\"\(error.localizedDescription)\"")
             return raw
         }
     }
@@ -50,9 +54,12 @@ final class TranscriptCleaner: @unchecked Sendable {
         ])
 
         let (data, response) = try await session.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse,
-              (200..<300).contains(httpResponse.statusCode) else {
-            throw DictationError.network("Cleanup request failed.")
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw DictationError.network("Cleanup request did not return an HTTP response.")
+        }
+
+        guard (200..<300).contains(httpResponse.statusCode) else {
+            throw DictationError.network("Cleanup request failed with HTTP \(httpResponse.statusCode): \(apiErrorSummary(from: data))")
         }
         guard
             let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -65,26 +72,54 @@ final class TranscriptCleaner: @unchecked Sendable {
         }
 
         let cleaned = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.isEmpty ? raw : cleaned
+        if cleaned.isEmpty {
+            throw DictationError.network("Cleanup response was empty.")
+        }
+        return cleaned
     }
 
     private func maxCompletionTokens(for raw: String) -> Int {
         min(max(128, raw.count / 3 + 64), 1024)
     }
 
+    private func apiErrorSummary(from data: Data) -> String {
+        guard
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let error = object["error"] as? [String: Any]
+        else {
+            return "api_error=unparseable"
+        }
+
+        let fields = [
+            ("type", error["type"] as? String),
+            ("code", error["code"] as? String),
+            ("param", error["param"] as? String),
+            ("message", error["message"] as? String)
+        ]
+
+        let summary = fields.compactMap { key, value -> String? in
+            guard let value, !value.isEmpty else { return nil }
+            return "\(key)=\"\(value.abbreviatedForCleanupLog)\""
+        }.joined(separator: " ")
+
+        return summary.isEmpty ? "api_error=missing_fields" : summary
+    }
+
     private var systemPrompt: String {
         """
-        Clean up the following raw output from a real-time speech-to-text transcription of a single user's dictation. Correct for any likely transcription errors, context-appropriate terminology (e.g., the user probably meant "SATA" not "SatA" when talking about a hard drive). Replace with any implied punctuation, including when they explicitly said things like "full stop" or "comma". Correct any capitalization errors or misspellings or punctuation errors, but hew as closely as possible to the user's dictated text.
-
-        Some examples:
-        - "Check the file cash for hits during program loop" -> "Check the file cache for hits during program loop"
-        - "Write a pie thin program" -> "Write a Python program"
-        - "Add a Jason field to the API" -> "Add a JSON field to the API"
-        - "I am going to the office exclamation mark" -> "I am going to the office!"
-        - "I am um going to the office exclamation mark" -> "I am going to the office!"
-        - "Add a button to the gooey app" -> "Add a button to the GUI app"
+        Clean up the following result of speech to text transcription. Make appropriate edits to remove disfluencies, awkward spoken flaws, etc. The result should preserve the original intent and wording as much as possible while formatting it as if it were typed on the keyboard.
         
         Return only the cleaned text, with no explanation, no markdown, and no surrounding quotes.
         """
+    }
+}
+
+private extension String {
+    var abbreviatedForCleanupLog: String {
+        if count <= 240 {
+            return self
+        }
+        let end = index(startIndex, offsetBy: 237)
+        return String(self[..<end]) + "..."
     }
 }

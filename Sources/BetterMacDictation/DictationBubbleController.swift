@@ -22,6 +22,7 @@ final class DictationBubbleController: NSObject {
     private let countdownRing = CountdownRingView()
     private var anchorRect = CGRect(x: 0, y: 0, width: 1, height: 18)
     private var isEditing = false
+    private var isCleaning = false
     private let panelWidth: CGFloat = 520
     private let horizontalInset: CGFloat = 22
     private let topInset: CGFloat = 24
@@ -40,6 +41,7 @@ final class DictationBubbleController: NSObject {
     func show(at caretRect: CGRect) {
         anchorRect = caretRect
         isEditing = false
+        isCleaning = false
         stopCountdown()
         textView.string = ""
         textView.isEditable = false
@@ -50,20 +52,28 @@ final class DictationBubbleController: NSObject {
     }
 
     func updateStreaming(_ text: String) {
-        guard !isEditing else { return }
+        guard !isEditing, !isCleaning else { return }
         textView.string = text
         hintLabel.stringValue = "Listening..."
         resizeAndPosition()
     }
 
-    func setCleaning() {
+    func setCleaning(with text: String) {
         guard !isEditing else { return }
-        hintLabel.stringValue = "Cleaning up..."
+        isCleaning = true
+        stopCountdown()
+        textView.string = text
+        textView.isEditable = false
+        textView.isSelectable = true
+        hintLabel.stringValue = "Cleaning up... Enter to insert now  -  Esc to cancel"
         resizeAndPosition()
+        panel.makeKeyAndOrderFront(nil)
+        panel.makeFirstResponder(textView)
     }
 
     func enterEditMode(with cleaned: String) {
         isEditing = true
+        isCleaning = false
         textView.string = cleaned
         textView.isEditable = true
         textView.isSelectable = true
@@ -79,11 +89,13 @@ final class DictationBubbleController: NSObject {
     func dismiss() {
         stopCountdown()
         isEditing = false
+        isCleaning = false
         panel.orderOut(nil)
     }
 
     func resumeListening(withExisting text: String) {
         isEditing = false
+        isCleaning = false
         stopCountdown()
         textView.string = text
         textView.isEditable = false

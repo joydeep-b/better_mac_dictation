@@ -19,4 +19,10 @@ cp "$ROOT/Info.plist" "$CONTENTS/Info.plist"
 cp "$ROOT/.build/$CONFIG/BetterMacDictation" "$MACOS/BetterMacDictation"
 cp "$ROOT/Resources/AppIcon.icns" "$RESOURCES/AppIcon.icns"
 
+if [[ -n "${CODESIGN_IDENTITY:-}" ]]; then
+  codesign --force --deep --sign "$CODESIGN_IDENTITY" "$APP_DIR"
+else
+  echo "warning: CODESIGN_IDENTITY is not set; macOS may treat rebuilt apps as new for permissions" >&2
+fi
+
 echo "$APP_DIR"

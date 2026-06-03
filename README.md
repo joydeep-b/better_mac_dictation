@@ -17,7 +17,7 @@ open ".build/Better Mac Dictation.app"
 ```
 
 1. Complete the guided onboarding for permissions (first launch).
-2. Set your OpenAI API key from the menu bar, or export `OPENAI_API_KEY`.
+2. Set your OpenAI API key from the menu bar.
 3. Double-press **Fn**, hold the second press, and speak. Release Fn to finish.
 4. Review the bubble, then press **Enter** to insert (or wait 5s for auto-accept).
 
@@ -29,10 +29,24 @@ open ".build/Better Mac Dictation.app"
 
 First launch walks you through these one at a time.
 
+## Development
+
+While iterating locally, macOS may treat each unsigned rebuild as a new app and ask you to re-grant Accessibility and Input Monitoring. Sign the bundle with a stable developer identity so permissions survive rebuilds:
+
+```sh
+security find-identity -v -p codesigning
+CODESIGN_IDENTITY="Apple Development: Your Name (TEAMID)" ./scripts/build_app.sh
+open ".build/Better Mac Dictation.app"
+```
+
+The first signed build may still require removing the old entry in System Settings and granting permissions once. After that, keep the same bundle id (`local.better-mac-dictation`), app path (`.build/Better Mac Dictation.app`), and `CODESIGN_IDENTITY` across rebuilds.
+
+Without `CODESIGN_IDENTITY`, `./scripts/build_app.sh` still works but prints a warning and permissions may not persist.
+
 ## Privacy
 
 - Audio and the final transcript are sent to **OpenAI** for transcription and cleanup.
-- Your API key is stored in the **macOS Keychain** (or read from `OPENAI_API_KEY`).
+- Your API key is stored in the **macOS Keychain**.
 - Caret location is read via Accessibility only to position the bubble.
 - The last 10 transcripts are kept **in memory** for the session (Recent Transcriptions menu); they are not written to disk.
 - Nothing else is transmitted.
