@@ -35,13 +35,14 @@ While iterating locally, macOS may treat each unsigned rebuild as a new app and 
 
 ```sh
 security find-identity -v -p codesigning
-CODESIGN_IDENTITY="Apple Development: Your Name (TEAMID)" ./scripts/build_app.sh
+echo 'Apple Development: Your Name (TEAMID)' > .codesign_identity
+./scripts/build_app.sh
 open ".build/Better Mac Dictation.app"
 ```
 
-The first signed build may still require removing the old entry in System Settings and granting permissions once. After that, keep the same bundle id (`local.better-mac-dictation`), app path (`.build/Better Mac Dictation.app`), and `CODESIGN_IDENTITY` across rebuilds.
+The first signed build may still require removing the old entry in System Settings and granting permissions once. After that, keep the same bundle id (`local.better-mac-dictation`), app path (`.build/Better Mac Dictation.app`), and signing identity across rebuilds. `CODESIGN_IDENTITY="..." ./scripts/build_app.sh` overrides `.codesign_identity` for one-off builds.
 
-Without `CODESIGN_IDENTITY`, `./scripts/build_app.sh` still works but prints a warning and permissions may not persist.
+Without `CODESIGN_IDENTITY` or `.codesign_identity`, `./scripts/build_app.sh` still works but prints a warning and permissions may not persist.
 
 ## Privacy
 
