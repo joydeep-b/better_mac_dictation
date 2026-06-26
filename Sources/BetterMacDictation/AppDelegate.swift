@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let caretLocator = CaretLocator()
     private let bubble = DictationBubbleController()
     private let onboarding = OnboardingWindowController()
+    private let cleanupReviewWindow = CleanupReviewWindowController()
 
     private var audioStreamer: AudioStreamer?
     private var realtimeClient: RealtimeTranscriptionClient?
@@ -19,8 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isDictating = false
     private var isReviewing = false
     private var activeCleanupID: UUID?
-    private var activeCleanupTask: Task<String, Never>?
+    private var activeCleanupTask: Task<TranscriptCleanupResult, Never>?
     private var continuationPrefix: String?
+    private var lastCleanupReviewRecord: CleanupReviewRecord?
     private let maxTranscriptionHistory = 10
     private var transcriptionHistory: [String] = []
     private var recentTranscriptionsMenu: NSMenu?
@@ -29,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastErrorMenuItem: NSMenuItem?
     private var showLastErrorMenuItem: NSMenuItem?
     private var copyLastErrorMenuItem: NSMenuItem?
+    private var reviewLastCleanupMenuItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         APIKeyStore.migrateLegacyKeyIfNeeded()
@@ -92,6 +95,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         copyLastErrorMenuItem = NSMenuItem(title: "Copy Last Error", action: #selector(copyLastError), keyEquivalent: "")
         copyLastErrorMenuItem?.isEnabled = false
         menu.addItem(copyLastErrorMenuItem!)
+        reviewLastCleanupMenuItem = NSMenuItem(title: "Review Last Cleanup...", action: #selector(openLastCleanupReview), keyEquivalent: "")
+        reviewLastCleanupMenuItem?.isEnabled = false
+        menu.addItem(reviewLastCleanupMenuItem!)
         menu.addItem(NSMenuItem(title: "Open Accessibility Settings", action: #selector(openAccessibilitySettings), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Open Input Monitoring Settings", action: #selector(openInputMonitoringSettings), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
@@ -236,18 +242,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             updateStatus("Cleaning")
             let cleanupCleaner = cleaner
             let cleanupTask = Task {
-                await (cleanupCleaner?.clean(newText) ?? newText)
+                await (cleanupCleaner?.clean(newText) ?? TranscriptCleanupResult(text: newText, reviewRecord: nil))
             }
             activeCleanupTask = cleanupTask
-            let cleanedNew = await cleanupTask.value
+            let cleanupResult = await cleanupTask.value
             guard activeCleanupID == cleanupID else { return }
             activeCleanupID = nil
             activeCleanupTask = nil
+            if let reviewRecord = cleanupResult.reviewRecord {
+                lastCleanupReviewRecord = reviewRecord
+                reviewLastCleanupMenuItem?.isEnabled = true
+            }
             let cleanedCombined: String
             if let prefix, !prefix.isEmpty {
-                cleanedCombined = prefix + " " + cleanedNew
+                cleanedCombined = prefix + " " + cleanupResult.text
             } else {
-                cleanedCombined = cleanedNew
+                cleanedCombined = cleanupResult.text
             }
             bubble.enterEditMode(with: cleanedCombined)
             isReviewing = true
@@ -430,6 +440,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let lastErrorMessage else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(lastErrorMessage, forType: .string)
+    }
+
+    @objc private func openLastCleanupReview() {
+        cleanupReviewWindow.present(record: lastCleanupReviewRecord)
     }
 
     @objc private func openAccessibilitySettings() {
