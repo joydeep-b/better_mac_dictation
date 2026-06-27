@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let bubble = DictationBubbleController()
     private let onboarding = OnboardingWindowController()
     private let cleanupReviewWindow = CleanupReviewWindowController()
+    private let settingsWindow = OpenAISettingsWindowController()
 
     private var audioStreamer: AudioStreamer?
     private var realtimeClient: RealtimeTranscriptionClient?
@@ -79,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem(title: "Better Mac Dictation", action: nil, keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Set OpenAI API Key...", action: #selector(setAPIKey), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Settings...", action: #selector(openSettings), keyEquivalent: ","))
         let historyItem = NSMenuItem(title: "Recent Transcriptions", action: nil, keyEquivalent: "")
         let historyMenu = NSMenu()
         historyItem.submenu = historyMenu
@@ -132,10 +134,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         cancelActiveCleanup()
+        let settings = OpenAISettingsStore.load()
         isDictating = true
         activeErrorMessage = nil
         transcript = ""
-        cleaner = TranscriptCleaner(apiKey: apiKey) { [weak self] message in
+        cleaner = TranscriptCleaner(apiKey: apiKey, settings: settings) { [weak self] message in
             Task {
                 await MainActor.run {
                     self?.appendLog(message)
@@ -153,7 +156,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         updateStatus("Listening")
 
-        let client = RealtimeTranscriptionClient(apiKey: apiKey)
+        let client = RealtimeTranscriptionClient(apiKey: apiKey, settings: settings)
         client.onDelta = { [weak self] delta in
             Task { @MainActor in
                 guard let self else { return }
@@ -403,6 +406,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func openOnboarding() {
         onboarding.presentIfNeeded()
+    }
+
+    @objc private func openSettings() {
+        settingsWindow.present()
     }
 
     @objc private func setAPIKey() {

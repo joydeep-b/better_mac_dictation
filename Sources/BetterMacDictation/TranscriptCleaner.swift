@@ -2,19 +2,23 @@ import Foundation
 
 final class TranscriptCleaner: @unchecked Sendable {
     private let apiKey: String
-    // private let model = "gpt-5.4-mini"
-    private let model = "gpt-5.5"
-    private let endpoint = "https://api.openai.com/v1/chat/completions"
-    private let reasoningEffort = "low"
+    private let settings: OpenAISettings
+    private let endpoint = "https://api.openai.com/v1/responses"
     private let session: URLSession
     private let log: @Sendable (String) -> Void
 
-    init(apiKey: String, log: @escaping @Sendable (String) -> Void = { _ in }) {
+    init(apiKey: String, settings: OpenAISettings = OpenAISettingsStore.load(), log: @escaping @Sendable (String) -> Void = { _ in }) {
         self.apiKey = apiKey
+        self.settings = settings.normalized
         self.log = log
         let configuration = URLSessionConfiguration.default
-        configuration.timeoutIntervalForRequest = 8
-        configuration.timeoutIntervalForResource = 12
+        if self.settings.cleanupServiceTier == .flex {
+            configuration.timeoutIntervalForRequest = 30
+            configuration.timeoutIntervalForResource = 120
+        } else {
+            configuration.timeoutIntervalForRequest = 8
+            configuration.timeoutIntervalForResource = 12
+        }
         session = URLSession(configuration: configuration)
     }
 
@@ -25,34 +29,31 @@ final class TranscriptCleaner: @unchecked Sendable {
         }
 
         let timestamp = Date()
-        let maxCompletionTokens = maxCompletionTokens(for: trimmed)
-        let requestBody: [String: Any] = [
-            "model": model,
-            "reasoning_effort": reasoningEffort,
-            "max_completion_tokens": maxCompletionTokens,
-            "messages": [
-                [
-                    "role": "system",
-                    "content": systemPrompt
-                ],
-                [
-                    "role": "user",
-                    "content": trimmed
-                ]
-            ]
-        ]
-        let requestJSON = Self.prettyJSONString(from: requestBody) ?? "(could not encode request JSON)"
+        let maxOutputTokens = maxOutputTokens(for: trimmed)
+        let requestPayload = ResponsesCleanupRequest(
+            model: settings.cleanupModel,
+            instructions: systemPrompt,
+            input: trimmed,
+            reasoning: ResponsesCleanupRequest.Reasoning(effort: settings.cleanupReasoningEffort.rawValue),
+            maxOutputTokens: maxOutputTokens,
+            serviceTier: settings.cleanupServiceTier.apiValue
+        )
+        let requestData = (try? Self.jsonEncoder.encode(requestPayload)) ?? Data()
+        let requestJSON = Self.prettyJSONString(fromJSONData: requestData) ?? "(could not encode request JSON)"
         let requestHeaders = [
             "Authorization": "Bearer [REDACTED]",
             "Content-Type": "application/json"
         ]
+        let model = settings.cleanupModel
+        let reasoningEffort = settings.cleanupReasoningEffort.rawValue
+        let serviceTier = "\(settings.cleanupServiceTier.title) (\(settings.cleanupServiceTier.apiValue))"
 
         func makeRecord(
             httpStatusCode: Int? = nil,
             succeeded: Bool,
             returnedRawFallback: Bool,
             parsedCleanedText: String? = nil,
-            rawChoiceJSON: String? = nil,
+            rawOutputJSON: String? = nil,
             responseJSON: String? = nil,
             rawResponseBody: String? = nil,
             metadataSummary: String = "Metadata\n(not available)",
@@ -65,12 +66,13 @@ final class TranscriptCleaner: @unchecked Sendable {
                 requestJSON: requestJSON,
                 model: model,
                 reasoningEffort: reasoningEffort,
-                maxCompletionTokens: maxCompletionTokens,
+                serviceTier: serviceTier,
+                maxOutputTokens: maxOutputTokens,
                 httpStatusCode: httpStatusCode,
                 succeeded: succeeded,
                 returnedRawFallback: returnedRawFallback,
                 parsedCleanedText: parsedCleanedText,
-                rawChoiceJSON: rawChoiceJSON,
+                rawOutputJSON: rawOutputJSON,
                 responseJSON: responseJSON,
                 rawResponseBody: rawResponseBody,
                 metadataSummary: metadataSummary,
@@ -92,7 +94,7 @@ final class TranscriptCleaner: @unchecked Sendable {
             request.httpMethod = "POST"
             request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONSerialization.data(withJSONObject: requestBody)
+            request.httpBody = requestData
 
             let (data, response) = try await session.data(for: request)
             let responseBody = String(data: data, encoding: .utf8) ?? "<\(data.count) bytes; not valid UTF-8>"
@@ -145,16 +147,13 @@ final class TranscriptCleaner: @unchecked Sendable {
                 )
             }
 
-            let choices = object["choices"] as? [[String: Any]]
-            let firstChoice = choices?.first
-            let rawChoiceJSON = firstChoice.flatMap(Self.prettyJSONString(from:))
-            let metadataSummary = metadataSummary(from: object, firstChoice: firstChoice)
+            let rawOutputJSON = object["output"].flatMap(Self.prettyJSONString(from:))
+            let metadataSummary = metadataSummary(from: object)
 
-            guard
-                let firstChoice,
-                let message = firstChoice["message"] as? [String: Any],
-                let content = message["content"] as? String
-            else {
+            let cleanupResponse: ResponsesCleanupResponse
+            do {
+                cleanupResponse = try Self.jsonDecoder.decode(ResponsesCleanupResponse.self, from: data)
+            } catch {
                 let message = "Cleanup response did not include text."
                 log("CLEANUP failed model=\(model) error=\"\(message)\"")
                 return TranscriptCleanupResult(
@@ -163,16 +162,16 @@ final class TranscriptCleaner: @unchecked Sendable {
                         httpStatusCode: httpResponse.statusCode,
                         succeeded: false,
                         returnedRawFallback: true,
-                        rawChoiceJSON: rawChoiceJSON,
+                        rawOutputJSON: rawOutputJSON,
                         responseJSON: responseJSON,
                         rawResponseBody: responseBody,
                         metadataSummary: metadataSummary,
-                        errorDescription: message
+                        errorDescription: "\(message) Decode error: \(error.localizedDescription)"
                     )
                 )
             }
 
-            let cleaned = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleaned = (cleanupResponse.cleanedText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if cleaned.isEmpty {
                 let message = "Cleanup response was empty."
                 log("CLEANUP failed model=\(model) error=\"\(message)\"")
@@ -183,7 +182,7 @@ final class TranscriptCleaner: @unchecked Sendable {
                         succeeded: false,
                         returnedRawFallback: true,
                         parsedCleanedText: cleaned,
-                        rawChoiceJSON: rawChoiceJSON,
+                        rawOutputJSON: rawOutputJSON,
                         responseJSON: responseJSON,
                         rawResponseBody: responseBody,
                         metadataSummary: metadataSummary,
@@ -199,7 +198,7 @@ final class TranscriptCleaner: @unchecked Sendable {
                     succeeded: true,
                     returnedRawFallback: false,
                     parsedCleanedText: cleaned,
-                    rawChoiceJSON: rawChoiceJSON,
+                    rawOutputJSON: rawOutputJSON,
                     responseJSON: responseJSON,
                     rawResponseBody: responseBody,
                     metadataSummary: metadataSummary
@@ -218,8 +217,8 @@ final class TranscriptCleaner: @unchecked Sendable {
         }
     }
 
-    private func maxCompletionTokens(for raw: String) -> Int {
-        max(1024, raw.count / 3 * 2 + 1024)
+    private func maxOutputTokens(for raw: String) -> Int {
+        settings.cleanupMaxOutputTokens ?? max(1024, raw.count / 3 * 2 + 1024)
     }
 
     private func apiErrorSummary(from data: Data) -> String {
@@ -253,7 +252,7 @@ final class TranscriptCleaner: @unchecked Sendable {
         """
     }
 
-    private func metadataSummary(from object: [String: Any], firstChoice: [String: Any]?) -> String {
+    private func metadataSummary(from object: [String: Any]) -> String {
         var lines = ["Metadata"]
         appendField("id", from: object, to: &lines)
         appendField("object", from: object, to: &lines)
@@ -261,30 +260,25 @@ final class TranscriptCleaner: @unchecked Sendable {
         appendField("model", from: object, to: &lines)
         appendField("system_fingerprint", from: object, to: &lines)
         appendField("service_tier", from: object, to: &lines)
+        appendField("status", from: object, to: &lines)
 
         if let usage = object["usage"] as? [String: Any] {
             lines.append("usage:")
-            appendField("prompt_tokens", from: usage, to: &lines, indent: "  ")
-            appendField("completion_tokens", from: usage, to: &lines, indent: "  ")
+            appendField("input_tokens", from: usage, to: &lines, indent: "  ")
+            appendField("output_tokens", from: usage, to: &lines, indent: "  ")
             appendField("total_tokens", from: usage, to: &lines, indent: "  ")
-            appendNestedFields("prompt_tokens_details", from: usage, to: &lines)
-            appendNestedFields("completion_tokens_details", from: usage, to: &lines)
+            appendNestedFields("input_tokens_details", from: usage, to: &lines)
+            appendNestedFields("output_tokens_details", from: usage, to: &lines)
         }
 
-        let choices = object["choices"] as? [[String: Any]] ?? firstChoice.map { [$0] } ?? []
-        for (offset, choice) in choices.enumerated() {
-            lines.append("choices[\(offset)]:")
-            appendField("index", from: choice, to: &lines, indent: "  ")
-            appendField("finish_reason", from: choice, to: &lines, indent: "  ")
-            if let message = choice["message"] as? [String: Any] {
-                lines.append("  message:")
-                appendField("role", from: message, to: &lines, indent: "    ")
-                appendField("refusal", from: message, to: &lines, indent: "    ")
-                appendPresence("content", in: message, to: &lines, indent: "    ")
-                appendPresence("tool_calls", in: message, to: &lines, indent: "    ")
-                appendPresence("function_call", in: message, to: &lines, indent: "    ")
-            }
-            appendPresence("logprobs", in: choice, to: &lines, indent: "  ")
+        let output = object["output"] as? [[String: Any]] ?? []
+        for (offset, item) in output.enumerated() {
+            lines.append("output[\(offset)]:")
+            appendField("id", from: item, to: &lines, indent: "  ")
+            appendField("type", from: item, to: &lines, indent: "  ")
+            appendField("status", from: item, to: &lines, indent: "  ")
+            appendField("role", from: item, to: &lines, indent: "  ")
+            appendPresence("content", in: item, to: &lines, indent: "  ")
         }
 
         return lines.count == 1 ? "Metadata\n(not available)" : lines.joined(separator: "\n")
@@ -324,6 +318,66 @@ final class TranscriptCleaner: @unchecked Sendable {
     private static func prettyJSONString(fromJSONData data: Data) -> String? {
         guard let object = try? JSONSerialization.jsonObject(with: data) else { return nil }
         return prettyJSONString(from: object)
+    }
+
+    private static let jsonEncoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return encoder
+    }()
+
+    private static let jsonDecoder = JSONDecoder()
+}
+
+private struct ResponsesCleanupRequest: Encodable {
+    let model: String
+    let instructions: String
+    let input: String
+    let reasoning: Reasoning
+    let maxOutputTokens: Int
+    let serviceTier: String
+
+    struct Reasoning: Encodable {
+        let effort: String
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case model
+        case instructions
+        case input
+        case reasoning
+        case maxOutputTokens = "max_output_tokens"
+        case serviceTier = "service_tier"
+    }
+}
+
+private struct ResponsesCleanupResponse: Decodable {
+    let outputText: String?
+    let output: [OutputItem]?
+
+    var cleanedText: String? {
+        if let outputText, !outputText.isEmpty {
+            return outputText
+        }
+
+        let pieces = output?.flatMap { item in
+            item.content?.compactMap(\.text) ?? []
+        } ?? []
+        let text = pieces.joined()
+        return text.isEmpty ? nil : text
+    }
+
+    struct OutputItem: Decodable {
+        let content: [ContentItem]?
+    }
+
+    struct ContentItem: Decodable {
+        let text: String?
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case outputText = "output_text"
+        case output
     }
 }
 

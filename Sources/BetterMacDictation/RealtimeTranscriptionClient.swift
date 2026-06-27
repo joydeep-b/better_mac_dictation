@@ -6,13 +6,15 @@ final class RealtimeTranscriptionClient: @unchecked Sendable {
     var onError: ((String) -> Void)?
 
     private let apiKey: String
+    private let settings: OpenAISettings
     private lazy var session = URLSession(configuration: .default)
     private var task: URLSessionWebSocketTask?
     private let sendQueue = DispatchQueue(label: "BetterMacDictation.RealtimeSend")
     private var isConnected = false
 
-    init(apiKey: String) {
+    init(apiKey: String, settings: OpenAISettings = OpenAISettingsStore.load()) {
         self.apiKey = apiKey
+        self.settings = settings.normalized
     }
 
     func connect() async throws {
@@ -41,9 +43,9 @@ final class RealtimeTranscriptionClient: @unchecked Sendable {
                             "rate": 24_000
                         ],
                         "transcription": [
-                            "model": "gpt-realtime-whisper",
-                            "language": "en",
-                            "delay": "low"
+                            "model": settings.transcriptionModel,
+                            "language": settings.transcriptionLanguage,
+                            "delay": settings.transcriptionDelay.rawValue
                         ],
                         "turn_detection": NSNull()
                     ]

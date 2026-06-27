@@ -12,12 +12,13 @@ struct CleanupReviewRecord: Sendable {
     let requestJSON: String
     let model: String
     let reasoningEffort: String
-    let maxCompletionTokens: Int
+    let serviceTier: String
+    let maxOutputTokens: Int
     let httpStatusCode: Int?
     let succeeded: Bool
     let returnedRawFallback: Bool
     let parsedCleanedText: String?
-    let rawChoiceJSON: String?
+    let rawOutputJSON: String?
     let responseJSON: String?
     let rawResponseBody: String?
     let metadataSummary: String
@@ -34,7 +35,8 @@ struct CleanupReviewRecord: Sendable {
             Endpoint: \(endpoint)
             Model: \(model)
             Reasoning effort: \(reasoningEffort)
-            Max completion tokens: \(maxCompletionTokens)
+            Service tier: \(serviceTier)
+            Max output tokens: \(maxOutputTokens)
             HTTP status: \(httpStatusCode.map(String.init) ?? "No HTTP response")
 
             \(metadataSummary)
@@ -56,8 +58,8 @@ struct CleanupReviewRecord: Sendable {
             Parsed Cleaned Text
             \(parsedCleanedText ?? "(not available)")
 
-            Raw choices[0] JSON
-            \(rawChoiceJSON ?? "(not available)")
+            Raw output JSON
+            \(rawOutputJSON ?? "(not available)")
 
             Full Response JSON / Body
             \(responseJSON ?? rawResponseBody ?? "(not available)")

@@ -27,7 +27,7 @@ final class CleanupReviewWindowController: NSObject, NSWindowDelegate {
         titleLabel.font = .boldSystemFont(ofSize: 22)
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        let subtitleLabel = NSTextField(wrappingLabelWithString: "Inspect the exact cleanup request, parsed cleaned text, raw choices[0] payload, response metadata, and full response body.")
+        let subtitleLabel = NSTextField(wrappingLabelWithString: "Inspect the exact cleanup request, parsed cleaned text, raw output payload, response metadata, and full response body.")
         subtitleLabel.font = .systemFont(ofSize: 13)
         subtitleLabel.textColor = .secondaryLabelColor
         subtitleLabel.maximumNumberOfLines = 0
@@ -48,14 +48,14 @@ final class CleanupReviewWindowController: NSObject, NSWindowDelegate {
         scrollView.translatesAutoresizingMaskIntoConstraints = false
 
         let copyRequestButton = NSButton(title: "Copy Request JSON", target: self, action: #selector(copyRequestJSON))
-        let copyChoiceButton = NSButton(title: "Copy choices[0] JSON", target: self, action: #selector(copyChoiceJSON))
+        let copyOutputButton = NSButton(title: "Copy Output JSON", target: self, action: #selector(copyOutputJSON))
         let copyResponseButton = NSButton(title: "Copy Response JSON", target: self, action: #selector(copyResponseJSON))
         let copyAllButton = NSButton(title: "Copy All", target: self, action: #selector(copyAll))
-        for button in [copyRequestButton, copyChoiceButton, copyResponseButton, copyAllButton] {
+        for button in [copyRequestButton, copyOutputButton, copyResponseButton, copyAllButton] {
             button.bezelStyle = .rounded
         }
 
-        let buttonStack = NSStackView(views: [copyRequestButton, copyChoiceButton, copyResponseButton, copyAllButton])
+        let buttonStack = NSStackView(views: [copyRequestButton, copyOutputButton, copyResponseButton, copyAllButton])
         buttonStack.orientation = .horizontal
         buttonStack.spacing = 8
         buttonStack.alignment = .centerY
@@ -111,9 +111,9 @@ final class CleanupReviewWindowController: NSObject, NSWindowDelegate {
         copy(record.requestJSON)
     }
 
-    @objc private func copyChoiceJSON() {
+    @objc private func copyOutputJSON() {
         guard let record else { return }
-        copy(record.rawChoiceJSON ?? "(choices[0] was not available)")
+        copy(record.rawOutputJSON ?? "(output was not available)")
     }
 
     @objc private func copyResponseJSON() {
