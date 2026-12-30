@@ -7,6 +7,8 @@ CODESIGN_IDENTITY_FILE="$ROOT/.codesign_identity"
 
 cd "$ROOT"
 swift build -c "$CONFIG"
+BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
+test -x "$BIN_DIR/BetterMacDictation"
 
 APP_DIR="$ROOT/.build/Better Mac Dictation.app"
 CONTENTS="$APP_DIR/Contents"
@@ -17,7 +19,7 @@ RESOURCES="$CONTENTS/Resources"
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS" "$RESOURCES"
 cp "$ROOT/Info.plist" "$CONTENTS/Info.plist"
-cp "$ROOT/.build/$CONFIG/BetterMacDictation" "$MACOS/BetterMacDictation"
+cp "$BIN_DIR/BetterMacDictation" "$MACOS/BetterMacDictation"
 cp "$ROOT/Resources/AppIcon.icns" "$RESOURCES/AppIcon.icns"
 
 SIGNING_IDENTITY="${CODESIGN_IDENTITY:-}"

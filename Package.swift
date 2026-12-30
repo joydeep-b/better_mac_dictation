@@ -21,6 +21,10 @@ let package = Package(
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("Security")
             ]
+        ),
+        .testTarget(
+            name: "BetterMacDictationTests",
+            dependencies: ["BetterMacDictation"]
         )
     ]
 )

@@ -7,18 +7,18 @@ final class TranscriptCleaner: @unchecked Sendable {
     private let session: URLSession
     private let log: @Sendable (String) -> Void
 
-    init(apiKey: String, settings: OpenAISettings = OpenAISettingsStore.load(), log: @escaping @Sendable (String) -> Void = { _ in }) {
+    init(
+        apiKey: String,
+        settings: OpenAISettings = OpenAISettingsStore.load(),
+        configuration: URLSessionConfiguration = .ephemeral,
+        log: @escaping @Sendable (String) -> Void = { _ in }
+    ) {
         self.apiKey = apiKey
         self.settings = settings.normalized
         self.log = log
-        let configuration = URLSessionConfiguration.default
-        if self.settings.cleanupServiceTier == .flex {
-            configuration.timeoutIntervalForRequest = 30
-            configuration.timeoutIntervalForResource = 120
-        } else {
-            configuration.timeoutIntervalForRequest = 8
-            configuration.timeoutIntervalForResource = 12
-        }
+        // Allow for reasoning time and longer Flex queues. Enter still accepts the draft immediately.
+        configuration.timeoutIntervalForRequest = 30
+        configuration.timeoutIntervalForResource = self.settings.cleanupServiceTier == .flex ? 120 : 60
         session = URLSession(configuration: configuration)
     }
 
@@ -48,10 +48,16 @@ final class TranscriptCleaner: @unchecked Sendable {
         let reasoningEffort = settings.cleanupReasoningEffort.rawValue
         let serviceTier = "\(settings.cleanupServiceTier.title) (\(settings.cleanupServiceTier.apiValue))"
 
+        // The server may echo a credential in an error. Redact it before review, copy or export.
+        func redacted(_ value: String) -> String {
+            value.replacingOccurrences(of: apiKey, with: "[REDACTED]")
+        }
+
         func makeRecord(
             httpStatusCode: Int? = nil,
             succeeded: Bool,
             returnedRawFallback: Bool,
+            returnedServiceTier: String? = nil,
             parsedCleanedText: String? = nil,
             rawOutputJSON: String? = nil,
             responseJSON: String? = nil,
@@ -63,20 +69,21 @@ final class TranscriptCleaner: @unchecked Sendable {
                 timestamp: timestamp,
                 endpoint: endpoint,
                 requestHeaders: requestHeaders,
-                requestJSON: requestJSON,
-                model: model,
+                requestJSON: redacted(requestJSON),
+                model: redacted(model),
                 reasoningEffort: reasoningEffort,
                 serviceTier: serviceTier,
+                returnedServiceTier: returnedServiceTier.map(redacted),
                 maxOutputTokens: maxOutputTokens,
                 httpStatusCode: httpStatusCode,
                 succeeded: succeeded,
                 returnedRawFallback: returnedRawFallback,
-                parsedCleanedText: parsedCleanedText,
-                rawOutputJSON: rawOutputJSON,
-                responseJSON: responseJSON,
-                rawResponseBody: rawResponseBody,
-                metadataSummary: metadataSummary,
-                errorDescription: errorDescription
+                parsedCleanedText: parsedCleanedText.map(redacted),
+                rawOutputJSON: rawOutputJSON.map(redacted),
+                responseJSON: responseJSON.map(redacted),
+                rawResponseBody: rawResponseBody.map(redacted),
+                metadataSummary: redacted(metadataSummary),
+                errorDescription: errorDescription.map(redacted)
             )
         }
 
@@ -96,7 +103,30 @@ final class TranscriptCleaner: @unchecked Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = requestData
 
-            let (data, response) = try await session.data(for: request)
+            let maxAttempts = 2
+            var attempt = 0
+            var data = Data()
+            var response: URLResponse = URLResponse()
+            while true {
+                attempt += 1
+                do {
+                    (data, response) = try await session.data(for: request)
+                } catch {
+                    if attempt < maxAttempts, Self.isTransient(error) {
+                        log("CLEANUP retry after URL error \((error as NSError).code)")
+                        continue
+                    }
+                    throw error
+                }
+                if attempt < maxAttempts,
+                   let http = response as? HTTPURLResponse,
+                   (500..<600).contains(http.statusCode) {
+                    log("CLEANUP retry attempt=\(attempt) after HTTP \(http.statusCode)")
+                    continue
+                }
+                break
+            }
+
             let responseBody = String(data: data, encoding: .utf8) ?? "<\(data.count) bytes; not valid UTF-8>"
             let responseJSON = Self.prettyJSONString(fromJSONData: data)
 
@@ -117,7 +147,7 @@ final class TranscriptCleaner: @unchecked Sendable {
 
             guard (200..<300).contains(httpResponse.statusCode) else {
                 let message = "Cleanup request failed with HTTP \(httpResponse.statusCode): \(apiErrorSummary(from: data))"
-                log("CLEANUP failed model=\(model) error=\"\(message)\"")
+                log("CLEANUP failed HTTP \(httpResponse.statusCode)")
                 return TranscriptCleanupResult(
                     text: raw,
                     reviewRecord: makeRecord(
@@ -149,6 +179,7 @@ final class TranscriptCleaner: @unchecked Sendable {
 
             let rawOutputJSON = object["output"].flatMap(Self.prettyJSONString(from:))
             let metadataSummary = metadataSummary(from: object)
+            let returnedServiceTier = object["service_tier"] as? String
 
             let cleanupResponse: ResponsesCleanupResponse
             do {
@@ -162,6 +193,7 @@ final class TranscriptCleaner: @unchecked Sendable {
                         httpStatusCode: httpResponse.statusCode,
                         succeeded: false,
                         returnedRawFallback: true,
+                        returnedServiceTier: returnedServiceTier,
                         rawOutputJSON: rawOutputJSON,
                         responseJSON: responseJSON,
                         rawResponseBody: responseBody,
@@ -181,6 +213,7 @@ final class TranscriptCleaner: @unchecked Sendable {
                         httpStatusCode: httpResponse.statusCode,
                         succeeded: false,
                         returnedRawFallback: true,
+                        returnedServiceTier: returnedServiceTier,
                         parsedCleanedText: cleaned,
                         rawOutputJSON: rawOutputJSON,
                         responseJSON: responseJSON,
@@ -197,6 +230,7 @@ final class TranscriptCleaner: @unchecked Sendable {
                     httpStatusCode: httpResponse.statusCode,
                     succeeded: true,
                     returnedRawFallback: false,
+                    returnedServiceTier: returnedServiceTier,
                     parsedCleanedText: cleaned,
                     rawOutputJSON: rawOutputJSON,
                     responseJSON: responseJSON,
@@ -205,7 +239,7 @@ final class TranscriptCleaner: @unchecked Sendable {
                 )
             )
         } catch {
-            log("CLEANUP failed model=\(model) error=\"\(error.localizedDescription)\"")
+            log("CLEANUP failed with error code \((error as NSError).code)")
             return TranscriptCleanupResult(
                 text: raw,
                 reviewRecord: makeRecord(
@@ -219,6 +253,17 @@ final class TranscriptCleaner: @unchecked Sendable {
 
     private func maxOutputTokens(for raw: String) -> Int {
         settings.cleanupMaxOutputTokens ?? max(1024, raw.count / 3 * 2 + 1024)
+    }
+
+    /// Whether a thrown networking error is worth one automatic retry before falling back to raw text.
+    private static func isTransient(_ error: Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        switch urlError.code {
+        case .timedOut, .networkConnectionLost, .cannotConnectToHost:
+            return true
+        default:
+            return false
+        }
     }
 
     private func apiErrorSummary(from data: Data) -> String {

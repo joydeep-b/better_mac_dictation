@@ -5,6 +5,7 @@ struct OpenAISettings: Equatable, Sendable {
     var cleanupReasoningEffort: CleanupReasoningEffort
     var cleanupServiceTier: CleanupServiceTier
     var cleanupMaxOutputTokens: Int?
+    var saveFailedCleanupReports: Bool
     var transcriptionModel: String
     var transcriptionLanguage: String
     var transcriptionDelay: TranscriptionDelay
@@ -12,8 +13,9 @@ struct OpenAISettings: Equatable, Sendable {
     static let defaults = OpenAISettings(
         cleanupModel: "gpt-5.5",
         cleanupReasoningEffort: .low,
-        cleanupServiceTier: .standard,
+        cleanupServiceTier: .priority,
         cleanupMaxOutputTokens: nil,
+        saveFailedCleanupReports: false,
         transcriptionModel: "gpt-realtime-whisper",
         transcriptionLanguage: "en",
         transcriptionDelay: .low
@@ -92,10 +94,10 @@ enum OpenAISettingsStore {
         static let transcriptionModel = "OpenAISettings.transcriptionModel"
         static let transcriptionLanguage = "OpenAISettings.transcriptionLanguage"
         static let transcriptionDelay = "OpenAISettings.transcriptionDelay"
+        static let saveFailedCleanupReports = "OpenAISettings.saveFailedCleanupReports"
     }
 
-    static func load() -> OpenAISettings {
-        let defaults = UserDefaults.standard
+    static func load(from defaults: UserDefaults = .standard) -> OpenAISettings {
         let fallback = OpenAISettings.defaults
 
         let tokens: Int?
@@ -111,18 +113,19 @@ enum OpenAISettingsStore {
             cleanupReasoningEffort: CleanupReasoningEffort(rawValue: defaults.string(forKey: Key.cleanupReasoningEffort) ?? "") ?? fallback.cleanupReasoningEffort,
             cleanupServiceTier: CleanupServiceTier(rawValue: defaults.string(forKey: Key.cleanupServiceTier) ?? "") ?? fallback.cleanupServiceTier,
             cleanupMaxOutputTokens: tokens,
+            saveFailedCleanupReports: defaults.bool(forKey: Key.saveFailedCleanupReports),
             transcriptionModel: defaults.string(forKey: Key.transcriptionModel) ?? fallback.transcriptionModel,
             transcriptionLanguage: defaults.string(forKey: Key.transcriptionLanguage) ?? fallback.transcriptionLanguage,
             transcriptionDelay: TranscriptionDelay(rawValue: defaults.string(forKey: Key.transcriptionDelay) ?? "") ?? fallback.transcriptionDelay
         ).normalized
     }
 
-    static func save(_ settings: OpenAISettings) {
+    static func save(_ settings: OpenAISettings, to defaults: UserDefaults = .standard) {
         let settings = settings.normalized
-        let defaults = UserDefaults.standard
         defaults.set(settings.cleanupModel, forKey: Key.cleanupModel)
         defaults.set(settings.cleanupReasoningEffort.rawValue, forKey: Key.cleanupReasoningEffort)
         defaults.set(settings.cleanupServiceTier.rawValue, forKey: Key.cleanupServiceTier)
+        defaults.set(settings.saveFailedCleanupReports, forKey: Key.saveFailedCleanupReports)
         if let cleanupMaxOutputTokens = settings.cleanupMaxOutputTokens {
             defaults.set(cleanupMaxOutputTokens, forKey: Key.cleanupMaxOutputTokens)
         } else {

@@ -158,7 +158,7 @@ final class CaretLocator {
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else {
             return nil
         }
-        guard let value else { return nil }
+        guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         return (value as! AXUIElement)
     }
 
@@ -167,7 +167,7 @@ final class CaretLocator {
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else {
             return nil
         }
-        guard let value else { return nil }
+        guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         return (value as! AXValue)
     }
 
@@ -185,7 +185,7 @@ final class CaretLocator {
         ) == .success else {
             return nil
         }
-        guard let value else { return nil }
+        guard let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
         return (value as! AXValue)
     }
 

@@ -47,6 +47,7 @@ final class DictationBubbleController: NSObject {
         textView.isEditable = false
         textView.isSelectable = false
         hintLabel.stringValue = "Listening..."
+        hintLabel.textColor = .secondaryLabelColor
         resizeAndPosition()
         panel.orderFrontRegardless()
     }
@@ -66,18 +67,25 @@ final class DictationBubbleController: NSObject {
         textView.isEditable = false
         textView.isSelectable = true
         hintLabel.stringValue = "Cleaning up... Enter to insert now  -  Esc to cancel"
+        hintLabel.textColor = .secondaryLabelColor
         resizeAndPosition()
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(textView)
     }
 
-    func enterEditMode(with cleaned: String) {
+    func enterEditMode(with cleaned: String, cleanupFailed: Bool = false) {
         isEditing = true
         isCleaning = false
         textView.string = cleaned
         textView.isEditable = true
         textView.isSelectable = true
-        hintLabel.stringValue = "Enter to insert  -  Shift+Enter for newline  -  Esc to cancel"
+        if cleanupFailed {
+            hintLabel.stringValue = "⚠ Cleanup failed — showing raw text.  Enter to insert  ·  Esc to cancel"
+            hintLabel.textColor = .systemOrange
+        } else {
+            hintLabel.stringValue = "Enter to insert  -  Shift+Enter for newline  -  Esc to cancel"
+            hintLabel.textColor = .secondaryLabelColor
+        }
         resizeAndPosition()
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(textView)
@@ -101,6 +109,7 @@ final class DictationBubbleController: NSObject {
         textView.isEditable = false
         textView.isSelectable = false
         hintLabel.stringValue = "Listening..."
+        hintLabel.textColor = .secondaryLabelColor
         resizeAndPosition()
     }
 

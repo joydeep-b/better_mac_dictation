@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import CoreGraphics
+import ServiceManagement
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -33,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var showLastErrorMenuItem: NSMenuItem?
     private var copyLastErrorMenuItem: NSMenuItem?
     private var reviewLastCleanupMenuItem: NSMenuItem?
+    private var startAtLoginMenuItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         APIKeyStore.migrateLegacyKeyIfNeeded()
@@ -81,6 +83,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Set OpenAI API Key...", action: #selector(setAPIKey), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Settings...", action: #selector(openSettings), keyEquivalent: ","))
+        let startAtLogin = NSMenuItem(title: "Start at Login", action: #selector(toggleStartAtLogin), keyEquivalent: "")
+        startAtLogin.target = self
+        startAtLoginMenuItem = startAtLogin
+        menu.addItem(startAtLogin)
         let historyItem = NSMenuItem(title: "Recent Transcriptions", action: nil, keyEquivalent: "")
         let historyMenu = NSMenu()
         historyItem.submenu = historyMenu
@@ -104,9 +110,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem(title: "Open Input Monitoring Settings", action: #selector(openInputMonitoringSettings), keyEquivalent: ""))
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Quit", action: #selector(quit), keyEquivalent: "q"))
+        menu.delegate = self
         statusItem.menu = menu
         rebuildHistoryMenu()
+        updateStartAtLoginState()
         updateStatus("Ready")
+    }
+
+    private func updateStartAtLoginState() {
+        startAtLoginMenuItem?.state = SMAppService.mainApp.status == .enabled ? .on : .off
     }
 
     private func combinedDraft(forNew newText: String) -> String {
@@ -252,9 +264,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard activeCleanupID == cleanupID else { return }
             activeCleanupID = nil
             activeCleanupTask = nil
+            let cleanupFailed = cleanupResult.reviewRecord?.returnedRawFallback == true
             if let reviewRecord = cleanupResult.reviewRecord {
                 lastCleanupReviewRecord = reviewRecord
                 reviewLastCleanupMenuItem?.isEnabled = true
+                reviewLastCleanupMenuItem?.title = cleanupFailed ? "Review Last Cleanup (failed)..." : "Review Last Cleanup..."
+                if cleanupFailed {
+                    do {
+                        // Respect an opt-out made while the network request was running.
+                        _ = try reviewRecord.saveFailureIfEnabled(OpenAISettingsStore.load().saveFailedCleanupReports)
+                    } catch {
+                        rememberError("Could not save the cleanup report: \(error.localizedDescription)")
+                    }
+                }
             }
             let cleanedCombined: String
             if let prefix, !prefix.isEmpty {
@@ -262,9 +284,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else {
                 cleanedCombined = cleanupResult.text
             }
-            bubble.enterEditMode(with: cleanedCombined)
+            bubble.enterEditMode(with: cleanedCombined, cleanupFailed: cleanupFailed)
             isReviewing = true
-            updateStatus("Review")
+            updateStatus(cleanupFailed ? "Cleanup failed" : "Review")
         } else if let prefix, !prefix.isEmpty {
             bubble.enterEditMode(with: prefix)
             isReviewing = true
@@ -302,7 +324,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             statusItem.button?.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: text)
         case "Transcribing", "Cleaning", "Review":
             statusItem.button?.image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: text)
-        case "Paste failed", "Missing API key":
+        case "Paste failed", "Missing API key", "Cleanup failed":
             statusItem.button?.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: text)
         case let value where value.hasPrefix("Error"):
             statusItem.button?.image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: text)
@@ -401,7 +423,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastErrorMenuItem?.title = "Last Error: \(message.abbreviatedForMenu)"
         showLastErrorMenuItem?.isEnabled = true
         copyLastErrorMenuItem?.isEnabled = true
-        appendLog("ERROR \(message)")
+        // API errors can include user input. Keep their details in the in-memory menu.
+        appendLog("ERROR See Show Last Error for details.")
     }
 
     @objc private func openOnboarding() {
@@ -432,6 +455,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 _ = APIKeyStore.read()
             }
         }
+    }
+
+    @objc private func toggleStartAtLogin() {
+        let service = SMAppService.mainApp
+        do {
+            if service.status == .enabled {
+                try service.unregister()
+            } else {
+                try service.register()
+            }
+        } catch {
+            rememberError("Could not update Start at Login: \(error.localizedDescription)")
+            showAlert(title: "Could not update Start at Login", message: error.localizedDescription)
+        }
+        updateStartAtLoginState()
     }
 
     @objc private func checkPermissions() {
@@ -487,17 +525,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         do {
             try FileManager.default.createDirectory(at: logsDirectory, withIntermediateDirectories: true)
-            if FileManager.default.fileExists(atPath: logURL.path),
-               let handle = try? FileHandle(forWritingTo: logURL) {
-                try handle.seekToEnd()
-                try handle.write(contentsOf: Data(line.utf8))
-                try handle.close()
-            } else {
-                try line.write(to: logURL, atomically: true, encoding: .utf8)
+            let files = FileManager.default
+            let permissions: [FileAttributeKey: Any] = [.posixPermissions: 0o600]
+            if !files.fileExists(atPath: logURL.path) {
+                files.createFile(atPath: logURL.path, contents: nil, attributes: permissions)
             }
+            try files.setAttributes(permissions, ofItemAtPath: logURL.path)
+            let handle = try FileHandle(forWritingTo: logURL)
+            defer { try? handle.close() }
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data(line.utf8))
         } catch {
             NSLog("Better Mac Dictation could not write log: \(error.localizedDescription)")
         }
+    }
+}
+
+extension AppDelegate: NSMenuDelegate {
+    func menuWillOpen(_ menu: NSMenu) {
+        updateStartAtLoginState()
     }
 }
 

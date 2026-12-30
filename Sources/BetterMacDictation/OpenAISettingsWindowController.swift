@@ -8,6 +8,10 @@ final class OpenAISettingsWindowController: NSObject, NSWindowDelegate {
     private let cleanupReasoningPopup = NSPopUpButton()
     private let cleanupServiceTierPopup = NSPopUpButton()
     private let cleanupMaxOutputTokensField = NSTextField()
+    private let saveFailedReports = NSButton(
+        checkboxWithTitle: "Save failed cleanup reports to disk (includes dictated text)",
+        target: nil, action: nil
+    )
     private let transcriptionModelCombo = NSComboBox()
     private let transcriptionLanguageField = NSTextField()
     private let transcriptionDelayPopup = NSPopUpButton()
@@ -25,7 +29,7 @@ final class OpenAISettingsWindowController: NSObject, NSWindowDelegate {
     }
 
     private func buildWindow() {
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 460))
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 560, height: 500))
         content.translatesAutoresizingMaskIntoConstraints = false
 
         let titleLabel = NSTextField(labelWithString: "OpenAI Settings")
@@ -52,7 +56,8 @@ final class OpenAISettingsWindowController: NSObject, NSWindowDelegate {
                 row(label: "Model", control: cleanupModelCombo),
                 row(label: "Reasoning effort", control: cleanupReasoningPopup),
                 row(label: "Service tier", control: cleanupServiceTierPopup),
-                row(label: "Max output tokens", control: cleanupMaxOutputTokensField)
+                row(label: "Max output tokens", control: cleanupMaxOutputTokensField),
+                saveFailedReports
             ]
         )
 
@@ -98,7 +103,7 @@ final class OpenAISettingsWindowController: NSObject, NSWindowDelegate {
         ])
 
         let panel = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 460),
+            contentRect: content.frame,
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -116,6 +121,7 @@ final class OpenAISettingsWindowController: NSObject, NSWindowDelegate {
         select(settings.cleanupReasoningEffort, in: cleanupReasoningPopup)
         select(settings.cleanupServiceTier, in: cleanupServiceTierPopup)
         cleanupMaxOutputTokensField.stringValue = settings.cleanupMaxOutputTokens.map(String.init) ?? ""
+        saveFailedReports.state = settings.saveFailedCleanupReports ? .on : .off
         transcriptionModelCombo.stringValue = settings.transcriptionModel
         transcriptionLanguageField.stringValue = settings.transcriptionLanguage
         select(settings.transcriptionDelay, in: transcriptionDelayPopup)
@@ -138,6 +144,7 @@ final class OpenAISettingsWindowController: NSObject, NSWindowDelegate {
             cleanupReasoningEffort: selectedValue(in: cleanupReasoningPopup, fallback: OpenAISettings.defaults.cleanupReasoningEffort),
             cleanupServiceTier: selectedValue(in: cleanupServiceTierPopup, fallback: OpenAISettings.defaults.cleanupServiceTier),
             cleanupMaxOutputTokens: tokenOverride,
+            saveFailedCleanupReports: saveFailedReports.state == .on,
             transcriptionModel: transcriptionModelCombo.stringValue,
             transcriptionLanguage: transcriptionLanguageField.stringValue,
             transcriptionDelay: selectedValue(in: transcriptionDelayPopup, fallback: OpenAISettings.defaults.transcriptionDelay)

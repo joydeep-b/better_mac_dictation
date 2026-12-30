@@ -1,10 +1,17 @@
 import AppKit
+import UniformTypeIdentifiers
 
 @MainActor
 final class CleanupReviewWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private var record: CleanupReviewRecord?
     private let textView = NSTextView()
+
+    private static let filenameFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        return formatter
+    }()
 
     func present(record: CleanupReviewRecord?) {
         self.record = record
@@ -51,11 +58,13 @@ final class CleanupReviewWindowController: NSObject, NSWindowDelegate {
         let copyOutputButton = NSButton(title: "Copy Output JSON", target: self, action: #selector(copyOutputJSON))
         let copyResponseButton = NSButton(title: "Copy Response JSON", target: self, action: #selector(copyResponseJSON))
         let copyAllButton = NSButton(title: "Copy All", target: self, action: #selector(copyAll))
-        for button in [copyRequestButton, copyOutputButton, copyResponseButton, copyAllButton] {
+        let saveButton = NSButton(title: "Save to File...", target: self, action: #selector(saveToFile))
+        let revealButton = NSButton(title: "Reveal in Finder", target: self, action: #selector(revealInFinder))
+        for button in [copyRequestButton, copyOutputButton, copyResponseButton, copyAllButton, saveButton, revealButton] {
             button.bezelStyle = .rounded
         }
 
-        let buttonStack = NSStackView(views: [copyRequestButton, copyOutputButton, copyResponseButton, copyAllButton])
+        let buttonStack = NSStackView(views: [copyRequestButton, copyOutputButton, copyResponseButton, copyAllButton, saveButton, revealButton])
         buttonStack.orientation = .horizontal
         buttonStack.spacing = 8
         buttonStack.alignment = .centerY
@@ -124,6 +133,31 @@ final class CleanupReviewWindowController: NSObject, NSWindowDelegate {
     @objc private func copyAll() {
         guard let record else { return }
         copy(record.copyAllText)
+    }
+
+    @objc private func saveToFile() {
+        guard let record, let window else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Cleanup \(Self.filenameFormatter.string(from: record.timestamp)).txt"
+        panel.allowedContentTypes = [.plainText]
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                try record.copyAllText.write(to: url, atomically: true, encoding: .utf8)
+            } catch {
+                NSApp.presentError(error)
+            }
+        }
+    }
+
+    @objc private func revealInFinder() {
+        let directory = CleanupReviewRecord.logsDirectory
+        do {
+            try CleanupReviewRecord.prepareLogsDirectory(directory)
+            NSWorkspace.shared.activateFileViewerSelecting([directory])
+        } catch {
+            NSApp.presentError(error)
+        }
     }
 
     private func copy(_ text: String) {
