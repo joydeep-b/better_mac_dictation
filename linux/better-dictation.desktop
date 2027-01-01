@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Better Dictation
+Comment=Review and insert dictated text
+Exec=better-dictation
+Icon=better-dictation
+Terminal=false
+Categories=Utility;Accessibility;
+StartupNotify=false

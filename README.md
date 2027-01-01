@@ -2,6 +2,8 @@
 
 Dictate from the macOS menu bar, review the text in a floating bubble, and insert it in one paste.
 
+For Ubuntu with AwesomeWM on X11, see the [Linux build, setup and demo](linux/README.md).
+
 ## What it does
 
 - Streams live transcription into a speech bubble near your text cursor (or mouse pointer as fallback).
